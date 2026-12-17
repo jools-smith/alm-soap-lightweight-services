@@ -349,7 +349,6 @@ class Entitlement:
     subEndDate: str
     quantity: str
 
-
 def deploy_entitlements(entitlements: dict[str, Entitlement]):
     service = CreateEntitlement(PRODUCER, BEARER_TOKEN)
 
