@@ -1,16 +1,26 @@
+
 import html
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime
 from pathlib import Path
 import json
-from pprint import pprint
 
-from CreateFeature import CreateFeature
+
+import pandas as pd
+
+from CreateEntitlement import CreateEntitlement
+from CreatePartNumber import CreatePartNumber
 from CreateProduct import CreateProduct
+from CreateSuite import CreateSuite
+from UpdateAccount import CreateAccount, UpdateAccount
+from UpdateSuite import UpdateSuite
 from DeleteFeature import DeleteFeature
+from DeploySuite import DeploySuite
 from GetFeatures import GetFeatures
 
 ROOT = Path(r"C:\Users\juliansmith\OneDrive - Flexera, Inc\Assignments\Velotic\thingworx")
+ROOT_P = Path(r"a:\Velotic\proficy")
 PRODUCER="flex1879-uat.flexnetoperations.com"
 # SOAP_URL = "https://flex1879-uat.flexnetoperations.com/flexnet/services/v3/ProductPackagingService"
 BEARER_TOKEN = "rna_1d532555e9e08188072902dcbe3c860e5f4f67337158"
@@ -140,28 +150,12 @@ def create_features(features, feature_version):
 
         print(response)
 
-
-
-def get_failed_reason(xml: str | bytes) -> str | None:
-    root = ET.fromstring(xml)
-
-    ns = {
-        "fn": "urn:v3.webservices.operations.flexnet.com"
-    }
-
-    reason = root.find(
-        ".//fn:failedData/fn:failedProduct/fn:reason",
-        ns
-    )
-
-    return reason.text if reason is not None else None
-
 def create_products(products, license_technology, license_generator, license_model, product_version, feature_version):
     service = CreateProduct(PRODUCER, BEARER_TOKEN)
 
     index = 0
 
-    ## peoducts may be duplicated becuase of suite counts
+    ## products may be duplicated because of suite counts
 
     unique_products = {obj["name"]: obj for obj in products}
 
@@ -169,8 +163,9 @@ def create_products(products, license_technology, license_generator, license_mod
         # print(feature)
         index += 1
         print(f"{index} of {len(unique_products)} {product["name"]}")
-        
-        # pprint(product["features"])
+        if index > 10:
+            exit(0)
+
         features = [ service.make_feature(
             name=feature["name"],
             version=feature_version,
@@ -207,11 +202,261 @@ def create_products(products, license_technology, license_generator, license_mod
             attributes=attributes
         )
 
-        reason = get_failed_reason(response.content)
-        if reason is not None:
-            print(product["name"], reason)
+        reason = service.get_failed_reason(response.content)
+        if response.status_code == 200:
+            if reason:
+                if not reason.__contains__("Serviceable is a duplicate"):
+                    print(product["name"], response.status_code, reason)
+            else:
+                print(product["name"], response.status_code)
+        else:
+            print(service.request_body)
+            print(response.content)
             exit(0)
 
+def boolean_string(value: str) -> str:
+    return "true" if value.strip().lower() == "true" else "false"
+
+def create_suites(suites, license_technology, license_generator, license_model, product_version, suite_version):
+    service = CreateSuite(PRODUCER, BEARER_TOKEN)
+
+    index = 0
+
+    for suite in suites:
+        # print(feature)
+        index += 1
+        print(f"{index} of {len(suites)} {suite["name"]}")
+
+        # pprint(product["features"])
+        products = [service.make_product(
+            name=product["name"],
+            version=product_version,
+            count=Constants.integer_string(product["quantity"]))
+
+            for product in suite["products"]
+        ]
+
+        attributes = [
+            service.make_boolean_attribute(
+                name=name,
+                value=boolean_string(value)
+            ) if is_bool else
+            service.make_string_attribute(
+                name=name,
+                value=value
+            )
+            for name, value, is_bool in [
+                (Constants.ATT_LICENSE_MODEL, suite["licenseModel"], False),
+                (Constants.ATT_DELAYED_ENFORCEMENT, suite["delayedEnforcement"], False),
+                (Constants.ATT_PRODUCT_NAME, suite["productName"], False),
+                (Constants.ATT_IS_ENFORCED, suite["isForced"], True),
+                (Constants.ATT_IS_ENFORCED_EXCEPTION, suite["isForcedException"], True),
+            ]
+        ]
+
+        response = service.execute(
+            name=suite["name"],
+            version=suite_version,
+            description=suite["description"],
+            technology=license_technology,
+            generator=license_generator,
+            models=license_model,
+            products=products,
+            attributes=attributes
+        )
+
+        reason = service.get_failed_reason(response.content)
+        if response.status_code == 200:
+            if reason:
+                if not reason.__contains__("is a duplicate"):
+                    print(suite["name"], response.status_code, reason)
+            else:
+                print(suite["name"], response.status_code)
+        else:
+            print(service.request_body)
+            print(response.content)
+            exit(0)
+
+def deploy_suites(suites, license_technology, license_generator, license_model, product_version, suite_version):
+    service = DeploySuite(PRODUCER, BEARER_TOKEN)
+
+    index = 0
+
+    for suite in suites:
+        # print(feature)
+        index += 1
+        print(f"{index} of {len(suites)} {suite["name"]}")
+
+        # pprint(product["features"])
+        suites = [ service.make_suite_body(suite["name"], "Orderable") ]
+
+        response = service.execute(
+            suites=suites
+        )
+
+        reason = service.get_failed_reason(response.content)
+        if response.status_code == 200:
+            if reason:
+                if not reason.__contains__("is a duplicate"):
+                    print(suite["name"], response.status_code, reason)
+            else:
+                print(suite["name"], response.status_code)
+        else:
+            print(service.request_body)
+            print(response.status_code)
+            print(response.content)
+            exit(0)
+
+def update_suites(suites, model_name):
+    service = UpdateSuite(PRODUCER, BEARER_TOKEN)
+
+    index = 0
+
+    for suite in suites:
+        # print(feature)
+        index += 1
+        print(f"{index} of {len(suites)} {suite["name"]}")
+
+        response = service.execute(
+            name=suite["name"],
+            version="Orderable",
+            model_name=model_name
+        )
+
+        reason = service.get_failed_reason(response.content)
+        if response.status_code == 200:
+            if reason:
+                if not reason.__contains__("is a duplicate"):
+                    print(suite["name"], response.status_code, reason)
+            else:
+                print(suite["name"], response.status_code)
+        else:
+            print(service.request_body)
+            print(response.status_code)
+            print(response.content)
+            exit(0)
+
+@dataclass
+class Entitlement:
+    customerId: str
+    orderableId: str
+    orderableDescription: str
+    orderId: str
+    licenseType: str
+    svcStartDate: str
+    calcEndDate: str
+    svcTermDate: str
+    subEndDate: str
+    quantity: str
+
+
+def deploy_entitlements(entitlements: dict[str, Entitlement]):
+    service = CreateEntitlement(PRODUCER, BEARER_TOKEN)
+
+    print("entitlements", type(entitlements))
+
+    total = len(entitlements)
+
+    for index, (key, ent) in enumerate(entitlements.items(), start=1):
+        print(index, total)
+
+        acts = [
+            service.get_line_item(
+                product_name=line['part_number'],
+                product_version='Orderable',
+                description=line['description'],
+                license_model='THINGWORX AP OD',
+                quantity=line['quantity'],
+                order_id=line['subscription_number'],
+                start_date=line['start_date'],
+                end_date=line['end_date']
+            )
+            for line in ent["lines"]
+        ]
+
+        request, response = service.execute(
+            ent_id=ent["id"].split('.')[0],
+            description="",
+            sold_to=ent["sold_to"],
+            lines=acts
+        )
+
+        reason = service.get_failed_reason(response.content)
+
+        if response.status_code == 200:
+            if reason:
+                print(response.status_code, reason)
+            # else:
+            #     print(response.status_code)
+        else:
+            # print(request.soap_request_payload)
+            print(response.status_code, reason)
+            return
+
+def deploy_thingworx_additional_accounts(entitlements: dict[str, Entitlement]):
+    service = CreateAccount(PRODUCER, BEARER_TOKEN)
+
+    print("entitlements", type(entitlements))
+
+    account_ids = set([ ent["sold_to"] for ent in entitlements.values() ])
+
+    for sold_to in account_ids:
+        print(sold_to)
+
+        response, request = service.execute(
+            account_id=sold_to,
+            account_name="THINGWORX " + str(sold_to)
+        )
+
+        reason = service.get_failed_reason(response.content)
+
+        if response.status_code == 200:
+            if reason:
+                print(response.status_code, reason)
+            else:
+                print(response.status_code)
+        else:
+            print(request.soap_request_payload)
+            print(response.status_code)
+            print(response.content)
+            print(response.status_code, reason)
+            return
+
+def update_thingworx_accounts():
+    service = CreateAccount(PRODUCER, BEARER_TOKEN)
+
+    df = pd.read_excel(
+        ROOT / "ThingWorx_LM_Extracts_20261030.xlsx",
+        sheet_name="Hosts with LP requests",
+        engine="openpyxl"
+    )
+
+    accounts = {
+        (row["CUSTOMER_NUMBER"], row["CUST_NAME"])
+        for _, row in df.iterrows()
+    }
+
+    for index, (customer_number, customer_name) in enumerate(accounts, start=1):
+        print(f'{index} of {len(accounts)}', customer_number, customer_name)
+
+        response, request = service.execute(
+            account_id=customer_number,
+            account_name=customer_name
+        )
+
+        reason = service.get_failed_reason(response.content)
+
+        if response.status_code == 200:
+            if reason:
+                print(response.status_code, reason)
+            else:
+                print(response.status_code)
+        else:
+            print(request.soap_request_payload)
+            print(response.status_code)
+            print(response.content)
+            print(response.status_code, reason)
+            return
 
 
 def load_thingworx_data():
@@ -222,22 +467,163 @@ def load_thingworx_data():
     with open(ROOT / "ptc-revenera-orderables.json", "r", encoding="utf-8") as f:
         orderables = json.load(f)
 
-    # create_features(orderables["orderables"]["accepted_features"])
-
-    create_products(
-        products=orderables["orderables"]["accepted_products"],
+    update_suites(
+        suites=orderables["orderables"]["accepted"],
         ### constant values
-        license_technology=Constants.LICENSE_TECHNOLOGY,
-        license_generator=Constants.LICENSE_GENERATOR,
-        license_model=Constants.LICENSE_MODEL,
-        product_version=Constants.PRODUCT_VERSION,
-        feature_version=Constants.FEATURE_VERSION
+        model_name="THINGWORX AP OD"
     )
 
+def load_thingworx_entitlements():
+    print("Loading ThingWorx entitlements...")
+
+    entitlements = None
+
+    with open(ROOT / "thingworx-historical-entitlements.json", "r", encoding="utf-8") as f:
+        entitlements = json.load(f)
+
+    # deploy_thingworx_additional_accounts(entitlements)
+    deploy_entitlements(entitlements)
+
+@dataclass(frozen=True)
+class ProductData:
+    name: str
+    productCode: str
+    description: str
+    businessType: str
+    licenseType: str
+    family: str
+    subFamily: str
+
+def load_thingworx_part_numbers():
+    print("Loading ThingWorx products...")
+
+    df = pd.read_excel(
+        ROOT / "Velotic Product Master 10-20-2026.xlsx",
+        sheet_name="Velotic Product Master 10-20-20",
+        engine="openpyxl"
+    )
+
+    selected = [
+        ProductData(*row)
+        for row in df.loc[
+            df["Family"].isin([
+                "ThingWorx SCO",
+                "Thingworx SCP",
+                "ThingWorx DPM"
+            ]),
+            [
+                "Name",
+                "ProductCode",
+                "Description",
+                "Legacy_Business__c",
+                "License_Type__c",
+                "Family",
+                "Product_Sub_Family__c"
+            ]
+        ].fillna("").itertuples(index=False, name=None)
+    ]
+
+    service = CreatePartNumber(PRODUCER, BEARER_TOKEN)
+    print(selected)
+
+from dataclasses import dataclass, field
+
+from dataclasses import dataclass
+
+@dataclass(frozen=True)
+class LineItem:
+    part_number: str
+    description: str
+    quantity: str
+    start_date: str
+    end_date: str
+    subscription_number: str
+    asset_id:str
+
+    def validate(self, item: LineItem) -> None:
+        assert self.asset_id == item.asset_id, "Asset ID mismatch"
+        assert self.part_number == item.part_number, "Part number mismatch"
+        assert self.description == item.description, "Description mismatch"
+        assert self.quantity == item.quantity, "Quantity mismatch"
+        assert self.start_date == item.start_date, "Start date mismatch"
+        assert self.end_date == item.end_date, "End date mismatch"
+        assert self.subscription_number == item.subscription_number, "Subscription number mismatch"
 
 
+@dataclass(frozen=True)
+class Entitlement:
+    id: str
+    sold_to: str
+    lines: list[LineItem] = field(default_factory=list)
+
+def to_date(text:str) -> date:
+    return pd.to_datetime(text, format="%m/%d/%Y %I:%M:%S.%f %p").date()
+
+def parse_and_create_thingworx_entitlements():
+    print("Loading ThingWorx entitlements...")
+
+    df = pd.read_excel(
+        ROOT / "ThingWorx_LM_Extracts_20261030.xlsx",
+        sheet_name="EAM Entitlements",
+        engine="openpyxl"
+    )
+
+    entitlements: dict[str, Entitlement] = {}
+
+    for index, row in df.iterrows():
+        if str(row["Velotic Orderable"]).strip().lower() == "yes":
+
+            order_id = str(row["ORIG_ORDER"]).strip()
+            subscription_number = str(row["SUBSCRIPTION_NUMBER"]).strip()
+            asset_id = str(row["ORD_ASSETID"]).strip()
+
+            if (order_id == "nan"):
+                order_id = subscription_number
+
+            line = LineItem(
+                part_number=row["ORD_PARTNO"],
+                description=row["ORD_PARTDESC"],
+                quantity=row["ORD_QTY"],
+                start_date=to_date(row["SVC_STARTDATE"]).strftime("%Y-%m-%d"),
+                end_date=to_date(row["CALCULATEDENDDATE"]).strftime("%Y-%m-%d"),
+                subscription_number=subscription_number,
+                asset_id=asset_id,
+            )
+
+            if order_id not in entitlements:
+                entitlements[order_id] = Entitlement(
+                    id=order_id,
+                    sold_to=row["ORD_CUSTNO"],
+            )
+
+            ent = entitlements[order_id]
+
+            actual_line = next(
+                (l for l in ent.lines if l.asset_id == line.asset_id),
+                None
+            )
+
+            if actual_line:
+                try:
+                    actual_line.validate(line)
+                except AssertionError as e:
+                    print(index, actual_line, line, e)
+            else:
+                ent.lines.append(line)
+
+    print(f"Total orderable records: {len(entitlements)}")
+
+    with open(ROOT / "thingworx-historical-entitlements.json", "w", encoding="utf-8") as f:
+        json.dump(
+            {str(k): asdict(v) for k, v in entitlements.items()},
+            f,
+            indent=4,
+            default=str
+        )
 
 
 if __name__ == "__main__":
     print("Here we go...")
-    load_thingworx_data()
+    # parse_and_create_thingworx_entitlements()
+
+    update_thingworx_accounts()

@@ -1,15 +1,17 @@
 from dataclasses import dataclass
 from string import Template
-
+import xml.etree.ElementTree as ET
 from requests import Response
 
 from SoapRequest import SoapRequest
 
 
-@dataclass(frozen=True)
+@dataclass()
 class CreateProduct:
     producer:str
     token:str
+
+    request_body = ""
 
     feature_body = Template(
         "<urn:feature>"
@@ -39,9 +41,9 @@ class CreateProduct:
 
     body = Template(
         "<urn:product>"
-        "<urn:productName>$name</urn:productName>"
+        "<urn:productName><![CDATA[$name]]></urn:productName>"
         "<urn:version>$version</urn:version>"
-        "<urn:description>$description</urn:description>"
+        "<urn:description><![CDATA[$description]]></urn:description>"
         "<urn:licenseTechnology>"
         "<urn:primaryKeys>"
         "<urn:name>$license_technology</urn:name>"
@@ -100,7 +102,7 @@ class CreateProduct:
         version:str,
         description:str, technology:str, generator:str, models:str, features:list[str], attributes:list[str]) -> Response:
 
-        return self.get_request().post(self.body.substitute(
+        request_body = self.body.substitute(
             name=name,
             version=version,
             description=description,
@@ -109,4 +111,22 @@ class CreateProduct:
             license_models=models,
             features="".join(features),
             attributes="".join(attributes),
-        ))
+        )
+        return self.get_request().post(request_body)
+
+    @staticmethod
+    def get_failed_reason(xml: str | bytes) -> str | None:
+        root = ET.fromstring(xml)
+
+        ns = {
+            "fn": "urn:v3.webservices.operations.flexnet.com"
+        }
+
+        reason = root.find(
+            ".//fn:failedData/fn:failedProduct/fn:reason",
+            ns
+        )
+
+        return reason.text if reason is not None else None
+
+

@@ -54,3 +54,4 @@ class CreateFeature:
         return self.get_request().post(self.body.substitute(
             features="".join(features)
         ))
+

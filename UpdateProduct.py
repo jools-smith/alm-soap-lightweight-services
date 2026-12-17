@@ -60,3 +60,4 @@ class UpdateProduct:
             version=version,
             attributes="".join(attributes)
         ))
+

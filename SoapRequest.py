@@ -5,15 +5,15 @@ import requests
 from requests import Response
 
 
-@dataclass(frozen=True)
+@dataclass()
 class SoapRequest:
     producer:str
     service:str
     version:str
     endpoint:str
-    version:str
-    endpoint:str
     token:str
+
+    soap_request_payload = ""
 
     body = Template("""
     <soapenv:Envelope
@@ -29,7 +29,7 @@ class SoapRequest:
     """
     )
 
-    def get_request(self, content:str) -> str:
+    def get_soap_payload(self, content:str) -> str:
        return self.body.substitute(
             version=self.version,
             endpoint=self.endpoint,
@@ -39,11 +39,11 @@ class SoapRequest:
 
     def post(self, body:str) -> Response:
 
-        # print(self.get_request(body))
+        self.soap_request_payload = self.get_soap_payload(body)
 
         return  requests.post(
             f'https://{self.producer}/flexnet/services/{self.service}',
-            data=self.get_request(body),
+            data=self.soap_request_payload,
             headers={
                 "Content-Type": "text/xml; charset=utf-8",
                 "SOAPAction": ''"#POST"'',

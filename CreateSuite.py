@@ -1,3 +1,4 @@
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from string import Template
 
@@ -6,9 +7,12 @@ from requests import Response
 from SoapRequest import SoapRequest
 
 
-@dataclass(frozen=True)
+@dataclass()
 class CreateSuite:
-    producer:str ###= 'flex1879-uat.flexnetoperations.com',
+    producer:str
+    token:str
+
+    request_body = ""
 
     product_body = Template(
         "<urn:product>"
@@ -24,9 +28,9 @@ class CreateSuite:
 
     body = Template(
         "<urn:uniformSuite>"
-        "<urn:suiteName>$name</urn:suiteName>"
+        "<urn:suiteName><![CDATA[$name]]></urn:suiteName>"
         "<urn:version>$version</urn:version>"
-        "<urn:description>$description</urn:description>"
+        "<urn:description><![CDATA[$description]]></urn:description>"
         "<urn:licenseTechnology>"
         "<urn:primaryKeys>"
         "<urn:name>$license_technology</urn:name>"
@@ -37,7 +41,7 @@ class CreateSuite:
         "<urn:name>$license_generator</urn:name>"
         "</urn:primaryKeys>"
         "</urn:licenseGenerator>"
-        "<urn:products>$product_list</urn:products>"
+        "<urn:products>$products</urn:products>"
         "<urn:licenseModels>"
         "<urn:licenseModel>"
         "<urn:primaryKeys>"
@@ -46,20 +50,49 @@ class CreateSuite:
         "</urn:licenseModel>"
         "</urn:licenseModels>"
         "<urn:usedOnDevice>true</urn:usedOnDevice>"
+        
+        "<urn:productAttributes>$attributes</urn:productAttributes>"
+        
         "</urn:uniformSuite>"
     )
+
+    string_attribute_body = Template(
+        "<urn:attribute>"
+        "<urn:attributeName>$name</urn:attributeName>"
+        "<urn:stringValue>$value</urn:stringValue>"
+        "</urn:attribute>"
+    )
+
+    boolean_attribute_body = Template(
+        "<urn:attribute>"
+        "<urn:attributeName>$name</urn:attributeName>"
+        "<urn:booleanValue>$value</urn:booleanValue>"
+        "</urn:attribute>"
+    )
+
+    def make_string_attribute(self, name: str, value: str) -> str:
+        return self.string_attribute_body.substitute(
+            name=name,
+            value=value
+        )
+
+    def make_boolean_attribute(self, name: str, value: str) -> str:
+        return self.boolean_attribute_body.substitute(
+            name=name,
+            value=value
+        )
 
     def get_request(self) -> SoapRequest:
         return SoapRequest(
             producer=self.producer,
             service='v3/ProductPackagingService',
             version='v3',
-            endpoint='createUniformSuiteRequest',
-            token="rna_1d532555e9e08188072902dcbe3c860e5f4f67337158"
+            endpoint='setUniformSuiteStateRequest',
+            token=self.token
         )
 
-    def make_product(self, name:str, version:str, count:int) -> str:
-        self.product_body.substitute(
+    def make_product(self, name:str, version:str, count:str) -> str:
+        return self.product_body.substitute(
             name=name,
             version=version,
             count=count
@@ -68,15 +101,34 @@ class CreateSuite:
     def execute(self,
         name:str,
         version:str,
-        description:str, technology:str, generator:str, models:str, products:list[str]) -> Response:
+        description:str, technology:str, generator:str, models:str, products:list[str], attributes:list[str]) -> Response:
 
-        return self.get_request().post(self.body.substitute(
+        self.request_body = self.body.substitute(
             name=name,
             version=version,
             description=description,
             license_technology=technology,
             license_generator=generator,
             license_models=models,
-            products="".join(products)
-        ))
+            products="".join(products),
+            attributes="".join(attributes)
+        )
+
+        return self.get_request().post(self.request_body)
+
+    @staticmethod
+    def get_failed_reason(xml: str | bytes) -> str | None:
+        root = ET.fromstring(xml)
+
+        ns = {
+            "fn": "urn:v3.webservices.operations.flexnet.com"
+        }
+
+        reason = root.find(
+            ".//fn:failedData/fn:failedUniformSuite/fn:reason",
+            ns
+        )
+
+        return reason.text if reason is not None else None
+
 
