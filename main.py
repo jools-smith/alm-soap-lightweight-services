@@ -1,18 +1,20 @@
 
 import html
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 import json
-
-
+from typing import Any
+from dataclasses import dataclass
 import pandas as pd
 
-from CreateEntitlement import CreateEntitlement
+from CreateEntitlement import CreateEntitlement, UpdateEntitlement, UpdateEntitlementState
 from CreatePartNumber import CreatePartNumber
 from CreateProduct import CreateProduct
 from CreateSuite import CreateSuite
+from GetEntitlementDetails import GetEntitlementCount
 from UpdateAccount import CreateAccount, UpdateAccount
 from UpdateSuite import UpdateSuite
 from DeleteFeature import DeleteFeature
@@ -558,7 +560,144 @@ class Entitlement:
 def to_date(text:str) -> date:
     return pd.to_datetime(text, format="%m/%d/%Y %I:%M:%S.%f %p").date()
 
-def parse_and_create_thingworx_entitlements():
+
+
+
+
+
+
+@dataclass(frozen=True)
+class Account:
+    sfdc_account_id: str
+    account_name: str
+    legacy_gev_csn: str
+    legacy_ptc_csn: str
+    csn: str
+
+def nodp(value:Any) -> str:
+    return str(value).split('.')[0]
+
+def update_thingworx_entitlements():
+    print("Loading ThingWorx entitlements...")
+
+    df = pd.read_excel(
+        ROOT / "Velotic Merged Accounts Legacy and Go-Forward CSNs.xlsx",
+        sheet_name="Extracts File_2026-11-30-1432",
+        engine="openpyxl"
+    )
+
+    accounts: dict[str, Account] = {
+        row["Account Id"]: Account(
+            sfdc_account_id=row["Account Id"],
+            account_name=row["Account Name"],
+            legacy_gev_csn=str(row["Legacy GEV CSN"]).split('.')[0],
+            legacy_ptc_csn=str(row["Legacy PTC Customer Number"]).split('.')[0],
+            csn=str(row["Go-Forward CSN"]).split('.')[0]
+        )
+        for _, row in df.iterrows()
+    }
+
+    entitlements = None
+
+    with open(ROOT / "thingworx-historical-entitlements.json", "r", encoding="utf-8") as f:
+        entitlements = json.load(f)
+
+    data: dict[str, list[dict]] = {}
+
+    for ent in entitlements.values():
+        acc = next(
+            (acc for acc in accounts.values()
+                if acc.legacy_ptc_csn == str(ent["sold_to"]).split('.')[0]),
+            None
+        )
+
+        if acc and acc.legacy_ptc_csn != acc.csn:
+            data.setdefault(acc.sfdc_account_id, []).append(ent)
+
+    service = UpdateEntitlement(PRODUCER, BEARER_TOKEN)
+
+    csns: list[str] = [
+        "1000003406",
+        "1000004291",
+        "1000003842",
+        "1000005385",
+        "1000003566",
+        "1000004712",
+        "1000004366",
+        "1000004005",
+        "1000003892",
+        "1000004536",
+        "1000005186",
+        "1000004096",
+        "1000005199",
+        "1000003668",
+        "1000003117",
+        "1000003320",
+        "1000002612",
+        "1000004739",
+        "1000004597",
+        "1000004500",
+        "1000003812",
+        "1000002467",
+        "1000005307",
+        "1000002418",
+        "1000002558",
+        "1000004240",
+        "1000004189",
+        "1000002653",
+        "1000004799",
+        "1000004215",
+    ]
+
+    for csn in csns:
+        accs = next(
+            (acc for acc in accounts.values() if acc.csn == csn),
+            None
+        )
+
+        ents = [
+            ent for ent in entitlements.values()
+            if nodp(ent["sold_to"]) == accs.legacy_ptc_csn
+        ]
+
+        for ent in ents:
+            print(ent["id"], ent["sold_to"], accs)
+            request, response = service.execute(
+                ent_id=nodp(ent["id"]),
+                sold_to=accs.csn
+            )
+
+            reason = service.get_failed_reason(response.content)
+
+            if response.status_code == 200:
+                if reason:
+                    print(response.status_code, reason)
+                else:
+                    print(response.status_code)
+            else:
+                print(request.soap_request_payload)
+                print(response.status_code)
+                print(response.content)
+                print(response.status_code, reason)
+                return
+
+
+##############################################
+
+THINGWORX_ENTITLEMENTS_JSON = "latest-thingworx-historical_entitlements.json"
+THINGWORX_ACCOUNT_MAPPINGS_JSON = "latest-thingworx-account-mappings.json"
+
+def format_as_integer_string(value) -> str:
+    """Convert a value an itegral string, handling NaN."""
+    return str(int(value)) if pd.notna(value) else ""
+
+def trim(value) -> str:
+    return str(value).strip()
+
+def format_as_yyyy_mm_dd(value) -> str:
+    return to_date(value).strftime("%Y-%m-%d")
+
+def parse_and_create_thingworx_entitlements_json():
     print("Loading ThingWorx entitlements...")
 
     df = pd.read_excel(
@@ -572,19 +711,19 @@ def parse_and_create_thingworx_entitlements():
     for index, row in df.iterrows():
         if str(row["Velotic Orderable"]).strip().lower() == "yes":
 
-            order_id = str(row["ORIG_ORDER"]).strip()
-            subscription_number = str(row["SUBSCRIPTION_NUMBER"]).strip()
-            asset_id = str(row["ORD_ASSETID"]).strip()
+            order_id = format_as_integer_string(row["ORIG_ORDER"])
+            subscription_number = trim(row["SUBSCRIPTION_NUMBER"])
+            asset_id = trim(row["ORD_ASSETID"])
 
-            if (order_id == "nan"):
+            if not order_id:
                 order_id = subscription_number
 
             line = LineItem(
-                part_number=row["ORD_PARTNO"],
-                description=row["ORD_PARTDESC"],
-                quantity=row["ORD_QTY"],
-                start_date=to_date(row["SVC_STARTDATE"]).strftime("%Y-%m-%d"),
-                end_date=to_date(row["CALCULATEDENDDATE"]).strftime("%Y-%m-%d"),
+                part_number=trim(row["ORD_PARTNO"]),
+                description=trim(row["ORD_PARTDESC"]),
+                quantity=format_as_integer_string(row["ORD_QTY"]),
+                start_date=format_as_yyyy_mm_dd(row["SVC_STARTDATE"]),
+                end_date=format_as_yyyy_mm_dd(row["CALCULATEDENDDATE"]),
                 subscription_number=subscription_number,
                 asset_id=asset_id,
             )
@@ -592,7 +731,7 @@ def parse_and_create_thingworx_entitlements():
             if order_id not in entitlements:
                 entitlements[order_id] = Entitlement(
                     id=order_id,
-                    sold_to=row["ORD_CUSTNO"],
+                    sold_to=format_as_integer_string(row["ORD_CUSTNO"]),
             )
 
             ent = entitlements[order_id]
@@ -612,7 +751,7 @@ def parse_and_create_thingworx_entitlements():
 
     print(f"Total orderable records: {len(entitlements)}")
 
-    with open(ROOT / "thingworx-historical-entitlements.json", "w", encoding="utf-8") as f:
+    with open(ROOT / THINGWORX_ENTITLEMENTS_JSON, "w", encoding="utf-8") as f:
         json.dump(
             {str(k): asdict(v) for k, v in entitlements.items()},
             f,
@@ -620,9 +759,212 @@ def parse_and_create_thingworx_entitlements():
             default=str
         )
 
+def parse_account_mappings_json():
+    print("Loading Accopunt mappings...")
+
+    df = pd.read_excel(
+        ROOT / "Velotic Merged Accounts Legacy and Go-Forward CSNs.xlsx",
+        sheet_name="Extracts File_2026-11-30-1432",
+        engine="openpyxl"
+    )
+
+    accounts: dict[str, Account] = {
+        row["Account Id"]: Account(
+            sfdc_account_id=trim(row["Account Id"]),
+            account_name=trim(row["Account Name"]),
+            legacy_gev_csn=format_as_integer_string(row["Legacy GEV CSN"]),
+            legacy_ptc_csn=format_as_integer_string(row["Legacy PTC Customer Number"]),
+            csn=format_as_integer_string(row["Go-Forward CSN"])
+        )
+        for _, row in df.iterrows()
+    }
+
+    print(f"Total accpint records: {len(accounts)}")
+
+    with open(ROOT / THINGWORX_ACCOUNT_MAPPINGS_JSON, "w", encoding="utf-8") as f:
+        json.dump(
+            {str(k): asdict(v) for k, v in accounts.items()},
+            f,
+            indent=4,
+            default=str
+        )
+
+def create_thingworx_entitlements(entitlements: dict[str, Entitlement], accounts: list[Account], missing_ids :list[str]):
+    service = CreateEntitlement(PRODUCER, BEARER_TOKEN)
+
+    total = len(entitlements)
+
+    errors: list[tuple[str, Entitlement, str, str]] = []
+    for index, (key, ent) in enumerate(entitlements.items(), start=1):
+
+        if str(ent["id"]) not in missing_ids:
+            continue
+
+        original_sold_to = str(ent["sold_to"])
+
+        mod_sold_to: str = next(
+            (
+                str(acc["csn"])
+                for acc in accounts
+                if acc["legacy_ptc_csn"] == original_sold_to
+            ),
+            ""
+        )
+
+        if not mod_sold_to:
+            print(index, total, f"Sold-to {original_sold_to} not mapped")
+            mod_sold_to = original_sold_to
+        else:
+            print(index, total, f"Sold-to {original_sold_to} mapped to {mod_sold_to}")
+
+        acts = []
+
+        for line in ent["lines"]:
+            params = {
+                "product_name": line["part_number"],
+                "product_version": "Orderable",
+                "description": line["description"],
+                "license_model": "THINGWORX AP OD",
+                "quantity": line["quantity"],
+                "order_id": line["subscription_number"],
+                "start_date": line["start_date"],
+            }
+
+            if line["end_date"]:
+                params["end_date"] = line["end_date"]
+                act = service.get_line_item(**params)
+            else:
+                act = service.get_perpetual_line_item(**params)
+
+            acts.append(act)
+
+        request, response = service.execute(
+            ent_id=ent["id"],
+            description="",
+            sold_to=mod_sold_to,
+            lines=acts,
+            auto_deploy=True,
+            operation="CREATE_OR_IGNORE"
+        )
+
+        reason = request.get_failed_reasons()
+
+        print(response.status_code, reason)
+
+        if response.status_code != 200:
+            print(request.soap_request_payload)
+    #
+    # with open(ROOT / "thingworx-errors.json", "w", encoding="utf-8") as f:
+    #     json.dump(
+    #         [
+    #             {
+    #                 "reason": reason,
+    #                 "entitlement": ent,
+    #                 "original_sold_to": original_sold_to,
+    #                 "mod_sold_to": mod_sold_to
+    #             }
+    #             for reason, ent, original_sold_to, mod_sold_to in errors
+    #         ],
+    #         f,
+    #         indent=4,
+    #         default=str
+    #     )
+
+def update_thingworx_entitlement_states(entitlements):
+    print("Loading ThingWorx entitlements and setting state=DEPLOYED...")
+
+    service = UpdateEntitlementState(PRODUCER, BEARER_TOKEN)
+
+    for index, ent in enumerate(entitlements.values()):
+
+        id = ent["id"]
+        sold_to = ent["sold_to"]
+
+        print(index, len(entitlements), id, sold_to)
+
+        request, response = service.execute(
+            entitlement_id=id,
+            state="DEPLOYED"
+        )
+
+        reason = request.get_failed_reasons()
+
+        if response.status_code == 200:
+            if reason:
+                print(response.status_code, reason)
+            # else:
+            #     print(response.status_code)
+        else:
+            # print(request.soap_request_payload)
+            print(response.status_code, reason)
+            return
+
+############ THIS IS THE BEST MODEL ############
+
+@dataclass(frozen=True)
+class GetEntitlementCountData:
+    service: GetEntitlementCount
+    index: int
+    total: int
+    ent : Entitlement
+
+    def run(self):
+        id = self.ent["id"]
+
+        request, response = self.service.execute(
+            entitlement_id=id,
+            search_type="EQUALS"
+        )
+
+        return {
+            "id": id,
+            "index": self.index,
+            "status":request.get_tag("status"),
+            "count":request.get_tag("count")
+        }
+
+def get_thingworx_entitlement_states(entitlements, missing_ids:list[str]):
+
+    service = GetEntitlementCount(PRODUCER, BEARER_TOKEN)
+
+    with ThreadPoolExecutor(max_workers=4) as executor:
+
+        futures = []
+
+        for index, ent in enumerate(
+            ent for ent in entitlements.values()
+                if str(ent["id"]) in missing_ids):
+
+            data = GetEntitlementCountData(
+                service=service,
+                index=index,
+                total=len(entitlements),
+                ent=ent,
+            )
+            futures.append(executor.submit(data.run))
+
+     # Wait for completion and propagate exceptions
+        for future in as_completed(futures):
+            result = future.result()
+            print(json.dumps(result, separators=(",", ":")), flush=True)
 
 if __name__ == "__main__":
     print("Here we go...")
-    # parse_and_create_thingworx_entitlements()
+    # parse_and_create_thingworx_entitlements_json()
+    # parse_account_mappings_json()
 
-    update_thingworx_accounts()
+    with open(ROOT / THINGWORX_ENTITLEMENTS_JSON, "r", encoding="utf-8") as f:
+        local_entitlements = json.load(f)
+
+    with open(ROOT / THINGWORX_ACCOUNT_MAPPINGS_JSON, "r", encoding="utf-8") as f:
+        local_accounts = list(json.load(f).values())
+
+    missing_ids = [
+        "3456880",
+        "3468847",
+        "3573003"
+    ]
+    create_thingworx_entitlements(local_entitlements, local_accounts, missing_ids)
+
+    # update_thingworx_entitlement_states(local_entitlements)
+    # get_thingworx_entitlement_states(local_entitlements, missing_ids)

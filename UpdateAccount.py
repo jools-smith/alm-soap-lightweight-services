@@ -94,15 +94,18 @@ class CreateAccount:
 
     @staticmethod
     def get_failed_reason(xml: str | bytes) -> str | None:
-        root = ET.fromstring(xml)
+        if xml:
+            root = ET.fromstring(xml)
 
-        ns = {
-            "fn": "urn:v7.webservices.operations.flexnet.com"
-        }
+            ns = {
+                "fn": "urn:v7.webservices.operations.flexnet.com"
+            }
 
-        reason = root.find(
-            ".//fn:failedData/fn:failedAccount/fn:reason",
-            ns
-        )
+            reason = root.find(
+                ".//fn:failedData/fn:failedAccount/fn:reason",
+                ns
+            )
 
-        return reason.text if reason is not None else None
+            return reason.text if reason is not None else "no reason"
+        else:
+            return "no content"
